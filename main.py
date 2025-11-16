@@ -53,6 +53,9 @@ def main():
     - Write or overwrite files
 
     All paths you provide should be relative to the working directory. You do not need to specify the working directory in your function calls as it is automatically injected for security reasons.
+    You should use your available tools to investigate when prompted.
+    
+    Make sure to avoid duplicate responses
     """
     
     try:
@@ -61,37 +64,57 @@ def main():
         ]
         
         # Model running
-        response = client.models.generate_content(
-            model='gemini-2.0-flash-001', 
-            contents=messages,
-            config=types.GenerateContentConfig(tools=[available_functions], system_instruction=system_prompt)
-        )
-        
-        if response.function_calls:
-            for func_call in response.function_calls:
-                function_call_result = call_function(
-                    function_call_part=func_call, 
-                    verbose='--verbose' in sys.argv
-                )
-                
-                # Always capture the result to ensure it worked
-                if function_call_result and function_call_result.parts[0].function_response.response:
+        max_iters = 20
+        for iteration in range(max_iters):
+            response = client.models.generate_content(
+                model='gemini-2.0-flash-001',
+                contents=messages,
+                config=types.GenerateContentConfig(tools=[available_functions], system_instruction=system_prompt)
+            )
+
+            # Append the model's response to conversation history
+            if response.candidates:
+                messages.append(response.candidates[0].content)
+
+            # Handle function calls - all responses must be sent together
+            if response.function_calls:
+                function_response_parts = []
+
+                for func_call in response.function_calls:
+                    function_call_result = call_function(
+                        function_call_part=func_call,
+                        verbose='--verbose' in sys.argv
+                    )
+
+                    # Extract the function response part from the Content object
+                    function_response_parts.append(function_call_result.parts[0])
+
+                    # Print progress indicator
                     if '--verbose' in sys.argv:
-                        print(f"-> {function_call_result.parts[0].function_response.response}")
-                    # In normal mode, just show a simple indicator
+                        result_data = function_call_result.parts[0].function_response.response
+                        print(f"-> {result_data}")
                     else:
-                        print(".", end="", flush=True)  # Progress indicator
-                else:
-                    print(f"\n⚠ Function call failed to return a response")
-        elif response.text:
-            print(response.text)
-            if '--verbose' in sys.argv:
-                print(f"User prompt: {user_prompt}")
-                print(f"Prompt tokens: {response.usage_metadata.prompt_token_count}")
-                print(f"Response tokens: {response.usage_metadata.candidates_token_count}")
-        else:
-            print("No response generated, exiting system")
-            sys.exit(1)
+                        print(".", end="", flush=True)
+
+                # Create a single message with ALL function responses
+                function_response_message = types.Content(
+                    role="user",
+                    parts=function_response_parts
+                )
+                messages.append(function_response_message)
+
+            # If no function calls, check if we have a final text response
+            elif response.text:
+                print(response.text)
+                if '--verbose' in sys.argv:
+                    print(f"\nUser prompt: {user_prompt}")
+                    print(f"Prompt tokens: {response.usage_metadata.prompt_token_count}")
+                    print(f"Response tokens: {response.usage_metadata.candidates_token_count}")
+                    print(f"Iterations: {iteration + 1}")
+                break
+            else:
+                print("No response generated, exiting system")
+                sys.exit(1)
         
     except Exception as e:
         print(f"Error generating: {e}")
